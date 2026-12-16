@@ -1,0 +1,70 @@
+# Fixture-only credentials for a disposable local environment.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app-fixture-password
+      POSTGRES_DB: reference
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./examples/reference_app/db/init.sql:/docker-entrypoint-initdb.d/10-probe-readonly.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d reference"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    environment:
+      MINIO_ROOT_USER: minio-fixture-admin
+      MINIO_ROOT_PASSWORD: minio-fixture-password
+    command: server /data --console-address :9001
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  minio-setup:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      ROOT: minio-fixture-admin
+      PASS: minio-fixture-password
+    volumes:
+      - ./examples/minio-setup.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
+
+  reference-app:
+    build:
+      context: ./examples/reference_app
+    ports:
+      - "8000:8000"
+    environment:
+      REFERENCE_APP_DATABASE_URL: postgresql://app:app-fixture-password@postgres/reference
+      REFERENCE_APP_S3_ENDPOINT_URL: http://minio:9000
+      REFERENCE_APP_S3_ACCESS_KEY: minio-fixture-admin
+      REFERENCE_APP_S3_SECRET_KEY: minio-fixture-password
+      REFERENCE_APP_S3_BUCKET: lifecycle-fixtures
+      REFERENCE_APP_ENVIRONMENT: test
+      REFERENCE_APP_DEFECTS: ${REFERENCE_APP_DEFECTS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  minio-data:

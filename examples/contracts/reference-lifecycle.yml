@@ -1,0 +1,166 @@
+version: 1
+name: reference-lifecycle
+safety:
+  allowed_hosts:
+    - localhost
+    - 127.0.0.1
+    - reference-app
+    - postgres
+    - minio
+  environment_check:
+    url: "{{ base_url }}/health"
+    json_path: environment
+    equals: test
+variables:
+  base_url:
+    value: "${DLP_BASE_URL}"
+    secret: false
+  database_url: "${DLP_DATABASE_URL}"
+  s3_access_key: "${DLP_S3_ACCESS_KEY}"
+  s3_endpoint_url:
+    value: "${DLP_S3_ENDPOINT_URL}"
+    secret: false
+  s3_secret_key: "${DLP_S3_SECRET_KEY}"
+  s3_bucket: lifecycle-fixtures
+steps:
+  - id: create_user
+    type: http
+    request:
+      method: POST
+      url: "{{ base_url }}/users"
+      json:
+        email: "probe-{{ run_id }}@example.test"
+        name: "Lifecycle Probe {{ run_id }}"
+    expect_status: 201
+    capture:
+      user_id: id
+      user_email: email
+  - id: create_order
+    type: http
+    request:
+      method: POST
+      url: "{{ base_url }}/users/{{ user_id }}/orders"
+      json:
+        sku: fixture-widget
+        quantity: 1
+        total_cents: 1299
+    expect_status: 201
+    capture:
+      order_id: id
+  - id: upload_file
+    type: http
+    request:
+      method: POST
+      url: "{{ base_url }}/users/{{ user_id }}/files"
+      multipart:
+        file: "../fixtures/sample-document.txt"
+    expect_status: 201
+    capture:
+      object_key: object_key
+  - id: request_export
+    type: http
+    request:
+      method: POST
+      url: "{{ base_url }}/users/{{ user_id }}/exports"
+    expect_status: 202
+    capture:
+      export_job_id: job_id
+  - id: wait_for_export
+    type: poll
+    request:
+      method: GET
+      url: "{{ base_url }}/exports/{{ export_job_id }}"
+    until:
+      json_path: status
+      equals: completed
+    interval_seconds: 0.2
+    timeout_seconds: 10
+    capture:
+      export_url: download_url
+  - id: download_export
+    type: download
+    url: "{{ base_url }}{{ export_url }}"
+    output_name: export.zip
+  - id: verify_export
+    type: archive_assert
+    artifact_from: download_export
+    required_entries:
+      - manifest.json
+      - profile.json
+      - orders.json
+      - attachments/sample-document.txt
+    json_assertions:
+      - entry: profile.json
+        path: email
+        equals: "{{ user_email }}"
+  - id: delete_user
+    type: http
+    request:
+      method: DELETE
+      url: "{{ base_url }}/users/{{ user_id }}"
+    expect_status: 202
+    capture:
+      deletion_job_id: job_id
+  - id: wait_for_deletion
+    type: poll
+    request:
+      method: GET
+      url: "{{ base_url }}/deletions/{{ deletion_job_id }}"
+    until:
+      json_path: status
+      equals: completed
+    interval_seconds: 0.2
+    timeout_seconds: 10
+  - id: verify_user_deleted
+    type: postgres_assert
+    connection: "{{ database_url }}"
+    query: "SELECT COUNT(*) AS count FROM users WHERE id = :user_id"
+    parameters:
+      user_id: "{{ user_id }}"
+    expect:
+      path: "0.count"
+      equals: 0
+  - id: verify_file_record_deleted
+    type: postgres_assert
+    connection: "{{ database_url }}"
+    query: "SELECT COUNT(*) AS count FROM files WHERE user_id = :user_id"
+    parameters:
+      user_id: "{{ user_id }}"
+    expect:
+      path: "0.count"
+      equals: 0
+  - id: verify_order_retained
+    type: postgres_assert
+    connection: "{{ database_url }}"
+    query: "SELECT COUNT(*) AS count FROM orders WHERE original_user_id = :user_id"
+    parameters:
+      user_id: "{{ user_id }}"
+    expect:
+      path: "0.count"
+      equals: 1
+  - id: verify_order_anonymized
+    type: postgres_assert
+    connection: "{{ database_url }}"
+    query: "SELECT customer_email FROM orders WHERE original_user_id = :user_id"
+    parameters:
+      user_id: "{{ user_id }}"
+    expect:
+      path: "0.customer_email"
+      equals: deleted@example.invalid
+  - id: verify_audit_retained
+    type: postgres_assert
+    connection: "{{ database_url }}"
+    query: "SELECT COUNT(*) AS count FROM audit_events WHERE deletion_job_id = :job_id"
+    parameters:
+      job_id: "{{ deletion_job_id }}"
+    expect:
+      path: "0.count"
+      equals: 1
+  - id: verify_object_deleted
+    type: s3_object_assert
+    endpoint_url: "{{ s3_endpoint_url }}"
+    access_key: "{{ s3_access_key }}"
+    secret_key: "{{ s3_secret_key }}"
+    bucket: "{{ s3_bucket }}"
+    key: "{{ object_key }}"
+    exists: false
