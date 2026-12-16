@@ -1,0 +1,69 @@
+[project]
+name = "data-lifecycle-probe"
+version = "0.1.0"
+description = "Contract-test user data from export through erasure."
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+  "boto3>=1.35.0",
+  "httpx>=0.27.0",
+  "Jinja2>=3.1.4",
+  "psycopg[binary]>=3.2.0",
+  "pydantic>=2.8.0",
+  "PyYAML>=6.0.2",
+  "SQLAlchemy>=2.0.32",
+  "typer>=0.12.5",
+]
+
+[project.scripts]
+lifecycle-probe = "data_lifecycle_probe.cli:app"
+
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+  "boto3-stubs[s3]>=1.35.0",
+  "fastapi>=0.115.0",
+  "mypy>=1.11.0",
+  "pip-audit>=2.7.3",
+  "pytest>=8.3.0",
+  "pytest-cov>=5.0.0",
+  "python-multipart>=0.0.9",
+  "ruff>=0.6.9",
+  "types-PyYAML>=6.0.12",
+  "uvicorn>=0.30.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/data_lifecycle_probe"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration", "e2e"]
+
+[tool.coverage.run]
+source = ["data_lifecycle_probe"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
